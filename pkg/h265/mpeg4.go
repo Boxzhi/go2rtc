@@ -41,6 +41,16 @@ func decodeConfigNALU(b []byte) (nalu, rest []byte) {
 }
 
 func EncodeConfig(vps, sps, pps []byte) []byte {
+	return encodeConfig(vps, sps, pps, 0)
+}
+
+// EncodeConfigHVC1 marks the VPS/SPS/PPS arrays complete. hvc1 samples
+// carry the parameter sets in hvcC rather than in media samples.
+func EncodeConfigHVC1(vps, sps, pps []byte) []byte {
+	return encodeConfig(vps, sps, pps, 0x80)
+}
+
+func encodeConfig(vps, sps, pps []byte, completeness byte) []byte {
 	vpsSize := len(vps)
 	spsSize := len(sps)
 	ppsSize := len(pps)
@@ -58,21 +68,21 @@ func EncodeConfig(vps, sps, pps []byte) []byte {
 
 	b := buf[23:]
 	_ = b[5]
-	b[0] = (vps[0] >> 1) & 0x3F
+	b[0] = completeness | ((vps[0] >> 1) & 0x3F)
 	binary.BigEndian.PutUint16(b[1:], 1) // VPS count
 	binary.BigEndian.PutUint16(b[3:], uint16(vpsSize))
 	copy(b[5:], vps)
 
 	b = buf[23+5+vpsSize:]
 	_ = b[5]
-	b[0] = (sps[0] >> 1) & 0x3F
+	b[0] = completeness | ((sps[0] >> 1) & 0x3F)
 	binary.BigEndian.PutUint16(b[1:], 1) // SPS count
 	binary.BigEndian.PutUint16(b[3:], uint16(spsSize))
 	copy(b[5:], sps)
 
 	b = buf[23+5+vpsSize+5+spsSize:]
 	_ = b[5]
-	b[0] = (pps[0] >> 1) & 0x3F
+	b[0] = completeness | ((pps[0] >> 1) & 0x3F)
 	binary.BigEndian.PutUint16(b[1:], 1) // PPS count
 	binary.BigEndian.PutUint16(b[3:], uint16(ppsSize))
 	copy(b[5:], pps)
