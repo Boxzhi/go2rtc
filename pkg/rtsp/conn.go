@@ -99,8 +99,19 @@ const (
 	StatePlay
 )
 
-func (c *Conn) Handle() (err error) {
+func (c *Conn) Handle() error {
+	return c.handleSession(nil)
+}
+
+// handleSession must not read from a replacement connection before Start has
+// sent PLAY for it. Reconnect can happen between Start releasing stateMu and
+// this function acquiring it. Let Start process the new StateSetup instead.
+func (c *Conn) handleSession(expected net.Conn) (err error) {
 	c.stateMu.Lock()
+	if expected != nil && c.conn != expected {
+		c.stateMu.Unlock()
+		return nil
+	}
 	conn := c.conn
 	reader := c.reader
 	mode := c.mode

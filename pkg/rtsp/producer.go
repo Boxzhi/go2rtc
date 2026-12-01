@@ -81,6 +81,7 @@ func (c *Conn) Start() (err error) {
 				ok = true
 			}
 		}
+		conn := c.conn
 		c.stateMu.Unlock()
 
 		if !ok {
@@ -91,7 +92,7 @@ func (c *Conn) Start() (err error) {
 		// 1. None after PLAY should exit without error
 		// 2. Play after PLAY should exit from Start with error
 		// 3. Setup after PLAY should Play once again
-		err = c.Handle()
+		err = c.handleSession(conn)
 	}
 }
 

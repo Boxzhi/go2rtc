@@ -243,3 +243,33 @@ func TestBackchannelFallback(t *testing.T) {
 			fmt.Sprint(cam.methods(0)) == fmt.Sprint([]string{MethodDescribe, MethodSetup, MethodPlay, MethodTeardown})
 	}, time.Second, 10*time.Millisecond, "%v %v", cam.methods(0), cam.methods(1))
 }
+
+// Force reconnect between PLAY and the old handler's acquisition of stateMu.
+// The old handler must not consume the replacement session before its PLAY.
+func TestBackchannelFallbackSkipsReplacedSession(t *testing.T) {
+	old, oldPeer := net.Pipe()
+	defer old.Close()
+	defer oldPeer.Close()
+	next, nextPeer := net.Pipe()
+	defer next.Close()
+	defer nextPeer.Close()
+
+	client := &Conn{
+		conn: next,
+		reader: bufio.NewReader(next),
+		mode: core.ModeActiveProducer,
+		Keepalive: -1,
+		Timeout: 1,
+	}
+	client.state.Store(StateSetup)
+
+	done := make(chan error, 1)
+	go func() { done <- client.handleSession(old) }()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("old handler blocked reading the replacement RTSP session")
+	}
+	require.Equal(t, uint32(StateSetup), client.state.Load())
+}
