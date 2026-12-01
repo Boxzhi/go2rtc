@@ -240,11 +240,14 @@ func TestNewSameCameraRecordingPurgesPresentedCacheOnly(t *testing.T) {
 	m,s:=fixture(t)
 	s.State="presented"
 	if err:=m.saveManifestLocked(s);err!=nil {t.Fatal(err)}
-	other:=*s
-	other.ID="other_session_9876543210"
-	other.Source="jinghuafu_keting_fixed_3k"
-	other.Token="other_capability_9876543210"
-	other.stop=nil;other.stream=nil;other.consumer=nil
+	// Clone persisted metadata only; never copy sync.Once or live transport state.
+	other:=session{
+		ID:"other_session_9876543210", Source:"jinghuafu_keting_fixed_3k",
+		Token:"other_capability_9876543210", Group:s.Group, Filename:s.Filename,
+		State:s.State, Message:s.Message, Started:s.Started,
+		ReadyAt:s.ReadyAt, ExpiresAt:s.ExpiresAt, Duration:s.Duration,
+		Bytes:s.Bytes, VideoCodec:s.VideoCodec, AudioCodec:s.AudioCodec,
+	}
 	m.sessions[other.ID]=&other
 	fileData,err:=os.ReadFile(m.filePath(s.ID))
 	if err!=nil{t.Fatal(err)}

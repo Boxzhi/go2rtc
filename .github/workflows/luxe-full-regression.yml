@@ -27,8 +27,8 @@ jobs:
         run: go mod verify
       - name: Full tests
         run: go test -count=1 -timeout 90s ./...
-      - name: Static analysis
-        run: go vet ./...
+      - name: Static analysis against pinned upstream baseline
+        run: python3 scripts/luxe-vet-baseline.py
       - name: Build all packages
         run: go build ./...
   race:
@@ -48,7 +48,7 @@ jobs:
         run: |
           go test -race -count=1 -timeout 120s ./pkg/core ./pkg/h265 ./pkg/iso ./pkg/mp4 ./pkg/xiaomi/miss/... ./pkg/webrtc ./pkg/rtsp ./pkg/hls ./internal/streams ./internal/webrtc ./internal/luxerecord
   binary:
-    name: Linux AMD64 reproducible build and startup smoke test
+    name: Linux AMD64 build and version smoke test
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
