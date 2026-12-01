@@ -1,0 +1,77 @@
+name: Luxe full regression
+
+on:
+  push:
+    branches:
+      - luxe/upstream-1.10.0
+  pull_request:
+    branches:
+      - luxe/upstream-1.10.0
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  full-go:
+    name: Full uncached tests and static analysis
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Verify dependencies
+        run: go mod verify
+      - name: Full tests
+        run: go test -count=1 -timeout 90s ./...
+      - name: Static analysis
+        run: go vet ./...
+      - name: Build all packages
+        run: go build ./...
+  race:
+    name: Race detection - critical packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CGO_ENABLED: "1"
+      GORACE: "halt_on_error=1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Race tests
+        run: |
+          go test -race -count=1 -timeout 120s ./pkg/core ./pkg/h265 ./pkg/iso ./pkg/mp4 ./pkg/xiaomi/miss/... ./pkg/webrtc ./pkg/rtsp ./pkg/hls ./internal/streams ./internal/webrtc ./internal/luxerecord
+  binary:
+    name: Linux AMD64 reproducible build and startup smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GOOS: linux
+      GOARCH: amd64
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build and inspect binary
+        run: |
+          mkdir -p out
+          go build -trimpath -ldflags="-s -w" -o out/go2rtc .
+          go version -m out/go2rtc
+          out/go2rtc -version
+          (cd out && sha256sum go2rtc > SHA256SUMS && sha256sum -c SHA256SUMS)
+      - name: Preserve isolated build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: luxe-go2rtc-linux-amd64-${{ github.sha }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 14
