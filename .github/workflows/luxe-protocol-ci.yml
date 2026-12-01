@@ -1,0 +1,49 @@
+name: Luxe protocol compatibility
+
+on:
+  push:
+    branches:
+      - luxe/upstream-1.10.0
+  pull_request:
+    branches:
+      - luxe/upstream-1.10.0
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  protocol-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Protocol and muxer regression tests
+        run: |
+          go test -count=1 -timeout 60s ./internal/streams ./internal/webrtc ./internal/mp4 ./internal/hls ./pkg/webrtc ./pkg/rtsp ./pkg/hls ./pkg/mp4 ./pkg/h265 ./pkg/iso ./pkg/xiaomi/miss/...
+      - name: Build Linux AMD64 binary
+        env:
+          GOOS: linux
+          GOARCH: amd64
+          CGO_ENABLED: "0"
+        run: |
+          go build -trimpath -ldflags="-s -w" -o /tmp/luxe-go2rtc .
+          /tmp/luxe-go2rtc -version
+  upstream-player-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Upstream player regression tests
+        run: node --test www/video-rtc.test.mjs
