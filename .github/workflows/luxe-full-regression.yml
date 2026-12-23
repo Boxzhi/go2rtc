@@ -4,9 +4,11 @@ on:
   push:
     branches:
       - luxe/upstream-1.10.0
+      - luxe/upstream-1.11.0
   pull_request:
     branches:
       - luxe/upstream-1.10.0
+      - luxe/upstream-1.11.0
   workflow_dispatch:
 
 permissions:
@@ -44,6 +46,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Repeat RTSP backchannel fallback under race detector
+        run: go test -race -count=10 -timeout 120s -run '^TestBackchannelFallback' ./pkg/rtsp
       - name: Race tests
         run: |
           go test -race -count=1 -timeout 120s ./pkg/core ./pkg/h265 ./pkg/iso ./pkg/mp4 ./pkg/xiaomi/miss/... ./pkg/webrtc ./pkg/rtsp ./pkg/hls ./internal/streams ./internal/webrtc ./internal/luxerecord

@@ -855,3 +855,37 @@ func TestAACBackchannel(t *testing.T) {
 		})
 	}
 }
+
+// Force reconnect between PLAY and the old handler's acquisition of stateMu.
+// The old handler must not consume the replacement session before its PLAY.
+func TestBackchannelFallbackSkipsReplacedSession(t *testing.T) {
+	old, oldPeer := net.Pipe()
+	defer old.Close()
+	defer oldPeer.Close()
+	next, nextPeer := net.Pipe()
+	defer next.Close()
+	defer nextPeer.Close()
+
+	client := &Conn{
+		conn:      next,
+		reader:    bufio.NewReader(next),
+		mode:      core.ModeActiveProducer,
+		Keepalive: -1,
+		Timeout:   time.Second,
+	}
+	client.state.Store(StateSetup)
+
+	done := make(chan error, 1)
+	go func() { done <- client.handleSession(old) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("old handler blocked reading the replacement RTSP session")
+	}
+	if got := client.state.Load(); got != uint32(StateSetup) {
+		t.Fatalf("state = %d, want %d", got, StateSetup)
+	}
+}
