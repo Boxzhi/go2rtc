@@ -72,7 +72,22 @@ func NewClient(rawURL string) (*Client, error) {
 		return nil, err
 	}
 
-	return &Client{Conn: conn, key: key, model: model, subdid: query.Get("subdid")}, nil
+	client := &Client{Conn: conn, key: key, model: model, subdid: query.Get("subdid")}
+	client.startCommandLoop()
+	return client, nil
+}
+
+// Login is the synchronous command reader. After it completes, drain the
+// command channel while media is active. The transport closes its read
+// queues when the session ends, terminating this goroutine.
+func (c *Client) startCommandLoop() {
+	go func() {
+		for {
+			if _, _, err := c.Conn.ReadCommand(); err != nil {
+				return
+			}
+		}
+	}()
 }
 
 type Client struct {
