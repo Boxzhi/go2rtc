@@ -26,7 +26,7 @@ jobs:
           cache: true
       - name: Protocol and muxer regression tests
         run: |
-          go test -count=1 -timeout 60s ./internal/streams ./internal/webrtc ./internal/mp4 ./internal/hls ./pkg/webrtc ./pkg/rtsp ./pkg/hls ./pkg/mp4 ./pkg/h265 ./pkg/iso ./pkg/xiaomi/miss/...
+          go test -count=1 -timeout 60s ./internal/luxerecord ./internal/streams ./internal/webrtc ./internal/mp4 ./internal/hls ./pkg/webrtc ./pkg/rtsp ./pkg/hls ./pkg/mp4 ./pkg/h265 ./pkg/iso ./pkg/xiaomi/miss/...
       - name: Build Linux AMD64 binary
         env:
           GOOS: linux
