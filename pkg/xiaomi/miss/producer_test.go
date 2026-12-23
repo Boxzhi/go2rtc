@@ -4,13 +4,18 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"io"
 	"net"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/AlexxIT/go2rtc/pkg/core"
 	"github.com/AlexxIT/go2rtc/pkg/h265"
 	"github.com/AlexxIT/go2rtc/pkg/xiaomi/crypto"
+	"github.com/pion/rtp"
 )
 
 func hlc7TestAVCC(nalus ...[]byte) []byte {
@@ -196,4 +201,177 @@ func TestStartCommandLoopDrainsCommands(t *testing.T) {
 		t.Fatal("command reader did not stop after the command stream closed")
 	}
 	if conn.count != 3 { t.Fatalf("drained %d commands, want 3", conn.count) }
+}
+
+type backchannelRecordConn struct {
+	mu          sync.Mutex
+	key         []byte
+	commands    []uint32
+	audioCodecs []uint32
+	audioBytes  int
+}
+
+func (c *backchannelRecordConn) Protocol() string                      { return "cs2+tcp" }
+func (c *backchannelRecordConn) Version() string                       { return "CS2" }
+func (c *backchannelRecordConn) ReadCommand() (uint32, []byte, error)  { return 0, nil, io.EOF }
+func (c *backchannelRecordConn) ReadPacket() ([]byte, []byte, error)   { return nil, nil, io.EOF }
+func (c *backchannelRecordConn) RemoteAddr() net.Addr                  { return hlc7TestAddr("192.168.31.100:19525") }
+func (c *backchannelRecordConn) SetDeadline(time.Time) error           { return nil }
+func (c *backchannelRecordConn) Close() error                          { return nil }
+func (c *backchannelRecordConn) WriteCommand(cmd uint32, data []byte) error {
+	if cmd != cmdEncoded {
+		return nil
+	}
+	plain, err := crypto.Decode(data, c.key)
+	if err != nil {
+		return err
+	}
+	if len(plain) >= 4 {
+		c.mu.Lock()
+		c.commands = append(c.commands, binary.BigEndian.Uint32(plain[:4]))
+		c.mu.Unlock()
+	}
+	return nil
+}
+
+func (c *backchannelRecordConn) WritePacket(hdr, payload []byte) error {
+	plain, err := crypto.Decode(payload, c.key)
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.audioCodecs = append(c.audioCodecs, binary.LittleEndian.Uint32(hdr[4:]))
+	c.audioBytes += len(plain)
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *backchannelRecordConn) snapshotCommands() []uint32 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.commands)
+}
+
+func (c *backchannelRecordConn) snapshotAudioBytes() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.audioBytes
+}
+
+func TestBackchannelStopUnusedTracksReleasesSpeaker(t *testing.T) {
+	key := bytes.Repeat([]byte{0x42}, 32)
+	conn := &backchannelRecordConn{key: key}
+	client := &Client{Conn: conn, key: key, model: "xiaomi.camera.082ac1", speakerDelay: 0}
+	videoCodec := &core.Codec{Name: core.CodecH265, ClockRate: 90000}
+	opusCodec := &core.Codec{Name: core.CodecOpus, ClockRate: 48000, Channels: 2}
+	videoMedia := &core.Media{Kind: core.KindVideo, Direction: core.DirectionRecvonly, Codecs: []*core.Codec{videoCodec}}
+	talkMedia := &core.Media{Kind: core.KindAudio, Direction: core.DirectionSendonly, Codecs: []*core.Codec{opusCodec}}
+
+	p := &Producer{
+		Connection: core.Connection{
+			ID:         core.NewID(),
+			FormatName: "xiaomi/miss",
+			Medias:     []*core.Media{videoMedia, talkMedia},
+			Transport:  client,
+		},
+		client: client,
+	}
+
+	videoTrack, err := p.GetTrack(videoMedia, videoCodec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	viewer := core.NewSender(videoMedia, videoCodec).WithParent(videoTrack)
+	defer viewer.Close()
+
+	// Session 1: attach microphone, send audio, then hang up while video stays open.
+	mic1 := core.NewReceiver(&core.Media{Kind: core.KindAudio, Direction: core.DirectionRecvonly}, opusCodec)
+	if err := p.AddTrack(talkMedia, opusCodec, mic1); err != nil {
+		t.Fatal(err)
+	}
+	if want := []uint32{cmdSpeakerStartReq}; !slices.Equal(conn.snapshotCommands(), want) {
+		t.Fatalf("commands after start = %x, want %x", conn.snapshotCommands(), want)
+	}
+
+	payload := []byte{0x78, 0x01, 0x02, 0x03, 0x04}
+	mic1.WriteRTP(&rtp.Packet{Header: rtp.Header{Version: 2, SequenceNumber: 1}, Payload: payload})
+
+	deadline := time.Now().Add(time.Second)
+	for conn.snapshotAudioBytes() < len(payload) && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := conn.snapshotAudioBytes(); got != len(payload) {
+		t.Fatalf("audio bytes = %d, want %d", got, len(payload))
+	}
+
+	mic1.Close()
+	p.StopUnusedTracks()
+	p.StopUnusedTracks() // idempotent when already stopped
+
+	if want := []uint32{cmdSpeakerStartReq, cmdSpeakerStop}; !slices.Equal(conn.snapshotCommands(), want) {
+		t.Fatalf("commands after hangup = %x, want %x", conn.snapshotCommands(), want)
+	}
+	p.trackMu.Lock()
+	remaining := len(p.Senders)
+	p.trackMu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("Senders remaining = %d, want 0", remaining)
+	}
+
+	// Session 2: start talk again, then stop entire producer.
+	mic2 := core.NewReceiver(&core.Media{Kind: core.KindAudio, Direction: core.DirectionRecvonly}, opusCodec)
+	if err := p.AddTrack(talkMedia, opusCodec, mic2); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	wantAll := []uint32{cmdSpeakerStartReq, cmdSpeakerStop, cmdSpeakerStartReq, cmdSpeakerStop, cmdVideoStop}
+	if got := conn.snapshotCommands(); !slices.Equal(got, wantAll) {
+		t.Fatalf("final command sequence = %x, want %x", got, wantAll)
+	}
+}
+
+func TestBackchannelConcurrentMarshalAndStopUnused(t *testing.T) {
+	key := bytes.Repeat([]byte{0x33}, 32)
+	conn := &backchannelRecordConn{key: key}
+	client := &Client{Conn: conn, key: key, model: "isa.camera.hlc7", speakerDelay: 0}
+	pcmaCodec := &core.Codec{Name: core.CodecPCMA, ClockRate: 8000}
+	talkMedia := &core.Media{Kind: core.KindAudio, Direction: core.DirectionSendonly, Codecs: []*core.Codec{pcmaCodec}}
+	p := &Producer{
+		Connection: core.Connection{ID: core.NewID(), FormatName: "xiaomi/miss", Medias: []*core.Media{talkMedia}, Transport: client},
+		client:     client,
+	}
+
+	var wg sync.WaitGroup
+	done := make(chan struct{})
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-done:
+				return
+			default:
+				if _, err := json.Marshal(p); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		}
+	}()
+
+	frame := bytes.Repeat([]byte{0x55}, 320)
+	for i := 0; i < 20; i++ {
+		mic := core.NewReceiver(&core.Media{Kind: core.KindAudio, Direction: core.DirectionRecvonly}, pcmaCodec)
+		if err := p.AddTrack(talkMedia, pcmaCodec, mic); err != nil {
+			t.Fatal(err)
+		}
+		mic.WriteRTP(&rtp.Packet{Header: rtp.Header{Version: 2, SequenceNumber: uint16(i)}, Payload: frame})
+		mic.Close()
+		p.StopUnusedTracks()
+	}
+	close(done)
+	wg.Wait()
+	_ = p.Stop()
 }

@@ -3,9 +3,13 @@ package miss
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"os"
+	"slices"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/AlexxIT/go2rtc/pkg/core"
@@ -17,7 +21,28 @@ import (
 
 type Producer struct {
 	core.Connection
-	client *Client
+	client        *Client
+	trackMu       sync.Mutex
+	speakerActive bool
+	recvBytes     atomic.Int64
+	sendBytes     atomic.Int64
+}
+
+func (p *Producer) GetTrack(media *core.Media, codec *core.Codec) (*core.Receiver, error) {
+	p.trackMu.Lock()
+	defer p.trackMu.Unlock()
+	return p.Connection.GetTrack(media, codec)
+}
+
+func (p *Producer) MarshalJSON() ([]byte, error) {
+	p.trackMu.Lock()
+	info := p.Connection
+	info.Receivers = slices.Clone(p.Receivers)
+	info.Senders = slices.Clone(p.Senders)
+	info.Recv = int(p.recvBytes.Load())
+	info.Send = int(p.sendBytes.Load())
+	p.trackMu.Unlock()
+	return json.Marshal(info)
 }
 
 func Dial(rawURL string) (core.Producer, error) {
@@ -225,7 +250,7 @@ func (p *Producer) Start() error {
 			return err
 		}
 
-		p.Recv += len(pkt.Payload)
+		p.recvBytes.Add(int64(len(pkt.Payload)))
 
 		// TODO: rewrite this
 		var name string
@@ -272,7 +297,11 @@ func (p *Producer) Start() error {
 			audioTS += timestamp40ms
 		}
 
-		for _, recv := range p.Receivers {
+		p.trackMu.Lock()
+		receivers := slices.Clone(p.Receivers)
+		p.trackMu.Unlock()
+
+		for _, recv := range receivers {
 			if recv.Codec.Name == name {
 				recv.WriteRTP(pkt2)
 				break
@@ -282,6 +311,7 @@ func (p *Producer) Start() error {
 }
 
 func (p *Producer) Stop() error {
+	p.stopAllSenders()
 	_ = p.client.StopMedia()
 	return p.Connection.Stop()
 }

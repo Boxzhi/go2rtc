@@ -1,6 +1,7 @@
 package miss
 
 import (
+	"slices"
 	"time"
 
 	"github.com/AlexxIT/go2rtc/pkg/core"
@@ -10,11 +11,20 @@ import (
 )
 
 func (p *Producer) AddTrack(media *core.Media, _ *core.Codec, track *core.Receiver) error {
-	if err := p.client.StartSpeaker(); err != nil {
-		return err
+	p.trackMu.Lock()
+	defer p.trackMu.Unlock()
+
+	p.pruneDetachedSendersLocked()
+
+	if !p.speakerActive {
+		if err := p.client.StartSpeaker(); err != nil {
+			return err
+		}
+		if p.client.speakerDelay > 0 {
+			time.Sleep(p.client.speakerDelay)
+		}
+		p.speakerActive = true
 	}
-	// TODO: check this!!!
-	time.Sleep(time.Second)
 
 	sender := core.NewSender(media, track.Codec)
 
@@ -33,7 +43,7 @@ func (p *Producer) AddTrack(media *core.Media, _ *core.Codec, track *core.Receiv
 				buf = append(buf, convert(pkt.Payload)...)
 				const size = 2 * 8000 * 0.040 // 16bit 40ms
 				for len(buf) >= size {
-					p.Send += size
+					p.sendBytes.Add(size)
 					_ = p.client.WriteAudio(codecPCM, buf[:size])
 					buf = buf[size:]
 				}
@@ -43,7 +53,7 @@ func (p *Producer) AddTrack(media *core.Media, _ *core.Codec, track *core.Receiv
 				buf = append(buf, pkt.Payload...)
 				const size = 8000 * 0.040 // 8bit 40 ms
 				for len(buf) >= size {
-					p.Send += size
+					p.sendBytes.Add(size)
 					_ = p.client.WriteAudio(codecPCMA, buf[:size])
 					buf = buf[size:]
 				}
@@ -58,14 +68,14 @@ func (p *Producer) AddTrack(media *core.Media, _ *core.Codec, track *core.Receiv
 				} else {
 					// convert two 20ms to one 40ms
 					buf = opus.JoinFrames(buf, pkt.Payload)
-					p.Send += len(buf)
+					p.sendBytes.Add(int64(len(buf)))
 					_ = p.client.WriteAudio(codecOPUS, buf)
 					buf = nil
 				}
 			}
 		} else {
 			sender.Handler = func(pkt *rtp.Packet) {
-				p.Send += len(pkt.Payload)
+				p.sendBytes.Add(int64(len(pkt.Payload)))
 				_ = p.client.WriteAudio(codecOPUS, pkt.Payload)
 			}
 		}
@@ -74,4 +84,47 @@ func (p *Producer) AddTrack(media *core.Media, _ *core.Codec, track *core.Receiv
 	sender.HandleRTP(track)
 	p.Senders = append(p.Senders, sender)
 	return nil
+}
+
+// StopUnusedTracks closes detached backchannel senders and tells the camera to
+// release its speaker channel when the last talk consumer disconnects while
+// live video or server-side recording remains active.
+func (p *Producer) StopUnusedTracks() {
+	p.trackMu.Lock()
+	defer p.trackMu.Unlock()
+
+	p.pruneDetachedSendersLocked()
+	if p.speakerActive && len(p.Senders) == 0 {
+		p.speakerActive = false
+		_ = p.client.StopSpeaker()
+	}
+}
+
+func (p *Producer) stopAllSenders() {
+	p.trackMu.Lock()
+	senders := p.Senders
+	p.Senders = nil
+	wasActive := p.speakerActive
+	p.speakerActive = false
+	p.trackMu.Unlock()
+
+	for _, sender := range senders {
+		sender.Close()
+		sender.Wait()
+	}
+	if wasActive {
+		_ = p.client.StopSpeaker()
+	}
+}
+
+// Caller holds p.trackMu.
+func (p *Producer) pruneDetachedSendersLocked() {
+	p.Senders = slices.DeleteFunc(p.Senders, func(sender *core.Sender) bool {
+		if sender.HasParent() {
+			return false
+		}
+		sender.Close()
+		sender.Wait()
+		return true
+	})
 }

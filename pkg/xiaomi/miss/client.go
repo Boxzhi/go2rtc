@@ -72,7 +72,13 @@ func NewClient(rawURL string) (*Client, error) {
 		return nil, err
 	}
 
-	client := &Client{Conn: conn, key: key, model: model, subdid: query.Get("subdid")}
+	client := &Client{
+		Conn:         conn,
+		key:          key,
+		model:        model,
+		subdid:       query.Get("subdid"),
+		speakerDelay: time.Second,
+	}
 	client.startCommandLoop()
 	return client, nil
 }
@@ -92,9 +98,10 @@ func (c *Client) startCommandLoop() {
 
 type Client struct {
 	Conn
-	key    []byte
-	model  string
-	subdid string // camera DID behind a hub (mxiang.camera.mwc10)
+	key          []byte
+	model        string
+	subdid       string        // camera DID behind a hub (mxiang.camera.mwc10)
+	speakerDelay time.Duration // zero uses the default 1s startup pause
 }
 
 const (
@@ -235,6 +242,11 @@ func (c *Client) StartAudio() error {
 
 func (c *Client) StartSpeaker() error {
 	data := binary.BigEndian.AppendUint32(nil, cmdSpeakerStartReq)
+	return c.WriteCommand(data)
+}
+
+func (c *Client) StopSpeaker() error {
+	data := binary.BigEndian.AppendUint32(nil, cmdSpeakerStop)
 	return c.WriteCommand(data)
 }
 
