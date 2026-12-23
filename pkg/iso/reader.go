@@ -144,7 +144,7 @@ func decodeAtomData(name string, data []byte, depth int) (any, error) {
 			return decodeAtom(data[8:], depth+1)
 		}
 
-	case "avc1", "hev1":
+	case "avc1", "hev1", "hvc1":
 		// VisualSampleEntry contains 78 bytes before child atoms.
 		const sampleEntrySize = 78
 		if len(data) < sampleEntrySize {

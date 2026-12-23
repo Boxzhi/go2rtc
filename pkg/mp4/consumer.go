@@ -117,8 +117,10 @@ func (c *Consumer) AddTrack(media *core.Media, dst *core.Codec, track *core.Rece
 			// important to use Mutex because right fragment order
 			c.mu.Lock()
 			b := c.muxer.GetPayload(trackID, packet)
-			if n, err := c.wr.Write(b); err == nil {
-				c.Send += n
+			if len(b) > 0 {
+				if n, err := c.wr.Write(b); err == nil {
+					c.Send += n
+				}
 			}
 			c.mu.Unlock()
 		}
